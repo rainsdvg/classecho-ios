@@ -8,7 +8,7 @@ import Speech
 /// iOS 最小可用版换用系统 Speech 框架（`SFSpeechRecognizer`），自带 VAD 与断句，
 /// 可指定 `requiresOnDeviceRecognition` 走离线模型。
 ///
-/// 录音走 AVAudioEngine 的 inputNode tap，同时把 buffer 写进 AVAssetWriter 做
+/// 录音走 AVAudioEngine 的 inputNode tap，同时把 buffer 写进 AVAudioFile 做
 /// AAC/m4a 落盘，对应 Android 版 MediaCodec 64 kbps 分片。
 ///
 /// **已知差异**：Android 版靠前台 Service + 屏幕常亮能录一整节课；iOS 只有
@@ -37,11 +37,11 @@ final class AudioCaptureEngine: NSObject, ObservableObject {
     var onPartRotated: ((URL) -> Void)?
 
     private let engine = AVAudioEngine()
-    /// 这两个属性在音频渲染线程（tap 回调）与主线程之间共享。
-    /// `expectsMediaDataInRealTime = true` 时 `AVAssetWriterInput.append` 允许从
-    /// 实时音频线程直接调用，AVAssetWriter 自身有内部锁，因此标为 nonisolated(unsafe)。
-    private nonisolated(unsafe) var writer: AVAssetWriter?
-    private nonisolated(unsafe) var writerInput: AVAssetWriterInput?
+    /// 落盘用 AVAudioFile：它直接收 `AVAudioPCMBuffer`，且 `write(from:)` 线程安全，
+    /// 可以从 tap 的音频渲染线程直接调用，因此标为 nonisolated(unsafe)。
+    /// （原先用 AVAssetWriter，但 `AVAssetWriterInput.append` 只接受 `CMSampleBuffer`，
+    ///   拿 tap 给的 `AVAudioPCMBuffer` 编译不过。）
+    private nonisolated(unsafe) var audioFile: AVAudioFile?
     /// 同上：tap 回调里要 append 到这个 request，SFSpeechAudioBufferRecognitionRequest
     /// 的 append 是线程安全的。
     private nonisolated(unsafe) var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -172,14 +172,11 @@ final class AudioCaptureEngine: NSObject, ObservableObject {
             AVNumberOfChannelsKey: 1,
             AVEncoderBitRateKey: 64_000,
         ]
-        let writer = try AVAssetWriter(outputURL: url, fileType: .m4a)
-        let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
-        input.expectsMediaDataInRealTime = true
-        writer.add(input)
-        writer.startWriting()
-        writer.startSession(atSourceTime: .zero)
-        self.writer = writer
-        self.writerInput = input
+        let file = try AVAudioFile(forWriting: url,
+                                   settings: settings,
+                                   commonFormat: .pcmFormatFloat32,
+                                   interleaved: false)
+        self.audioFile = file
         self.currentAudioFile = url
     }
 
@@ -193,13 +190,8 @@ final class AudioCaptureEngine: NSObject, ObservableObject {
     }
 
     private func finishWriter() {
-        guard let writer, let input = writerInput else { return }
-        if input.isReadyForMoreMediaData { input.markAsFinished() }
-        if writer.status == .writing {
-            writer.finishWriting { }
-        }
-        self.writer = nil
-        self.writerInput = nil
+        // AVAudioFile 关闭即落盘完成，无需显式 finish。
+        audioFile = nil
     }
 
     // MARK: - 识别
@@ -247,10 +239,10 @@ final class AudioCaptureEngine: NSObject, ObservableObject {
     }
 
     nonisolated private func appendToWriter(_ buffer: AVAudioPCMBuffer) {
-        // tap 回调在音频渲染线程上，append 允许从该线程直接调用。
-        guard let writer, let input = writerInput, writer.status == .writing,
-              input.isReadyForMoreMediaData else { return }
-        input.append(buffer)
+        // tap 回调在音频渲染线程上；AVAudioFile.write(from:) 线程安全。
+        // 录到的格式可能是 16 kHz 单声道，落盘目标是 44.1 kHz，交给 ExtAudioFile 内部重采样。
+        guard let audioFile else { return }
+        try? audioFile.write(from: buffer)
     }
 
     nonisolated private func updateLevel(_ buffer: AVAudioPCMBuffer) {

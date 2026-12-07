@@ -1,0 +1,53 @@
+name: build-unsigned-ipa
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'apk2ios/ClassEcho-iOS/**'
+      - '.github/workflows/build-unsigned-ipa.yml'
+
+jobs:
+  build:
+    # macos-14 = Apple Silicon，出 arm64 真机包
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          echo "--- available SDKs ---"
+          xcodebuild -showsdks | grep -i ios
+
+      - name: Verify sources present
+        working-directory: apk2ios/ClassEcho-iOS
+        run: |
+          echo "swift files: $(ls ClassEcho/*.swift | wc -l)"
+          echo "knowledge packs: $(ls Resources/knowledge-packs/*.json | wc -l)"
+          test -f ClassEcho.xcodeproj/project.pbxproj
+          test -f ClassEcho/Info.plist
+
+      - name: Build unsigned IPA
+        working-directory: apk2ios/ClassEcho-iOS
+        run: bash build_ipa.sh
+
+      - name: Verify IPA structure
+        working-directory: apk2ios/ClassEcho-iOS
+        run: |
+          test -f ClassEcho-unsigned.ipa
+          unzip -l ClassEcho-unsigned.ipa | grep -q "Payload/ClassEcho.app/ClassEcho"
+          echo "--- IPA contents (head) ---"
+          unzip -l ClassEcho-unsigned.ipa | head -25
+          echo "--- knowledge packs inside bundle ---"
+          unzip -l ClassEcho-unsigned.ipa | grep -c "knowledge-packs/"
+          echo "IPA OK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClassEcho-unsigned-ipa
+          path: apk2ios/ClassEcho-iOS/ClassEcho-unsigned.ipa
+          if-no-files-found: error

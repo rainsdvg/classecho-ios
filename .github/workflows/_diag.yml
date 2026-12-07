@@ -9,13 +9,17 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Hello
-        run: echo "actions-ok $(uname -a)"
+        run: echo "actions-ok"
 
-  mac13:
-    runs-on: macos-13
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-13, macos-14, macos-15, macos-12, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
       - name: Hello
         run: |
-          sw_vers
+          sw_vers || true
           xcodebuild -version || true
